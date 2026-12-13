@@ -111,7 +111,7 @@ class InsertAutofillContentService implements InsertAutofillContentServiceInterf
    * is restored to the most recently focused field before the values are inserted.
    * The fields are filled without the simulated click and focus interactions used for
    * other fields, as moving focus between Flutter's inputs closes its text editing
-   * connection.
+   * connection. Afterwards, focus is moved to the field the fill script focuses last.
    * @param {AutofillScript} fillScript
    * @param {Map<string, FlutterTextEditingField>} flutterTextEditingFields
    * @private
@@ -134,6 +134,93 @@ class InsertAutofillContentService implements InsertAutofillContentServiceInterf
         value,
       );
     }
+
+    const focusTarget = this.getLastFocusedFlutterTextEditingField(
+      fillScript,
+      flutterTextEditingFields,
+    );
+    if (focusTarget) {
+      await this.moveFlutterTextEditingFocusToField(focusTarget);
+    }
+  }
+
+  /**
+   * Gets the Flutter web text editing field targeted by the last focus action of the
+   * fill script.
+   * @param {AutofillScript} fillScript
+   * @param {Map<string, FlutterTextEditingField>} flutterTextEditingFields
+   * @returns {FlutterTextEditingField | undefined}
+   * @private
+   */
+  private getLastFocusedFlutterTextEditingField(
+    fillScript: AutofillScript,
+    flutterTextEditingFields: Map<string, FlutterTextEditingField>,
+  ): FlutterTextEditingField | undefined {
+    for (let index = fillScript.script.length - 1; index >= 0; index--) {
+      const [action, opid] = fillScript.script[index];
+      if (action === FillScriptActionTypes.focus_by_opid) {
+        return flutterTextEditingFields.get(opid);
+      }
+    }
+
+    return undefined;
+  }
+
+  /**
+   * Moves focus from the focused Flutter web text field to the passed field. Flutter
+   * only moves focus between its fields through its own focus traversal, so a Tab key
+   * press is simulated. If the next field in the traversal order is not the passed
+   * field, a Shift+Tab key press returns focus to the previously focused field.
+   * @param {FlutterTextEditingField} flutterTextEditingField
+   * @private
+   */
+  private async moveFlutterTextEditingFocusToField(
+    flutterTextEditingField: FlutterTextEditingField,
+  ) {
+    const initialActiveElement = document.activeElement;
+    if (
+      !elementIsFlutterTextEditingField(initialActiveElement) ||
+      this.isMatchingFlutterTextEditingField(initialActiveElement, flutterTextEditingField)
+    ) {
+      return;
+    }
+
+    this.simulateTabKeyPress(initialActiveElement);
+    await this.waitForCondition(() => document.activeElement !== initialActiveElement);
+
+    const nextActiveElement = document.activeElement;
+    if (
+      !nextActiveElement ||
+      nextActiveElement === initialActiveElement ||
+      this.isMatchingFlutterTextEditingField(nextActiveElement, flutterTextEditingField)
+    ) {
+      return;
+    }
+
+    this.simulateTabKeyPress(nextActiveElement, true);
+    await this.waitForCondition(() => document.activeElement !== nextActiveElement);
+  }
+
+  /**
+   * Identifies whether an element is the current input of a Flutter web text editing field.
+   * @param {Element} element
+   * @param {FlutterTextEditingField} flutterTextEditingField
+   * @returns {boolean}
+   * @private
+   */
+  private isMatchingFlutterTextEditingField(
+    element: Element,
+    { id, name }: FlutterTextEditingField,
+  ): boolean {
+    if (!elementIsFlutterTextEditingField(element)) {
+      return false;
+    }
+
+    if (id) {
+      return element.id === id;
+    }
+
+    return !!name && element.name === name;
   }
 
   /**
@@ -163,18 +250,19 @@ class InsertAutofillContentService implements InsertAutofillContentServiceInterf
     }
 
     this.simulatePointerClickAtPosition(flutterViewElement, clientX, clientY);
-    await this.waitForFlutterTextEditingFocus();
+    await this.waitForCondition(() => elementIsFlutterTextEditingField(document.activeElement));
   }
 
   /**
-   * Waits for a Flutter web text editing field to receive focus.
+   * Waits for a condition to be met, up to the Flutter focus timeout. Flutter handles
+   * pointer and keyboard events asynchronously.
+   * @param {() => boolean} condition
    * @private
    */
-  private async waitForFlutterTextEditingFocus() {
+  private async waitForCondition(condition: () => boolean) {
     for (
       let elapsedMs = 0;
-      elapsedMs < this.flutterFocusTimeoutMs &&
-      !elementIsFlutterTextEditingField(document.activeElement);
+      elapsedMs < this.flutterFocusTimeoutMs && !condition();
       elapsedMs += this.flutterFocusPollIntervalMs
     ) {
       await new Promise((resolve) => setTimeout(resolve, this.flutterFocusPollIntervalMs));
@@ -554,6 +642,34 @@ class InsertAutofillContentService implements InsertAutofillContentServiceInterf
     element.dispatchEvent(new PointerEvent("pointerup", { ...eventInit, buttons: 0 }));
     element.dispatchEvent(new MouseEvent("mouseup", { ...eventInit, buttons: 0 }));
     element.dispatchEvent(new MouseEvent("click", { ...eventInit, buttons: 0 }));
+  }
+
+  /**
+   * Simulates a Tab key press on the element. A Shift+Tab key press is simulated with
+   * separate Shift key events, as Flutter tracks the state of modifier keys from their
+   * own key events.
+   * @param {Element} element
+   * @param {boolean} shift
+   * @private
+   */
+  private simulateTabKeyPress(element: Element, shift = false): void {
+    const eventInit: KeyboardEventInit = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      shiftKey: shift,
+    };
+    const shiftKeyInit: KeyboardEventInit = { ...eventInit, key: "Shift", code: "ShiftLeft" };
+    const tabKeyInit: KeyboardEventInit = { ...eventInit, key: "Tab", code: "Tab" };
+
+    if (shift) {
+      element.dispatchEvent(new KeyboardEvent(EVENTS.KEYDOWN, shiftKeyInit));
+    }
+    element.dispatchEvent(new KeyboardEvent(EVENTS.KEYDOWN, tabKeyInit));
+    element.dispatchEvent(new KeyboardEvent(EVENTS.KEYUP, tabKeyInit));
+    if (shift) {
+      element.dispatchEvent(new KeyboardEvent(EVENTS.KEYUP, { ...shiftKeyInit, shiftKey: false }));
+    }
   }
 
   /**

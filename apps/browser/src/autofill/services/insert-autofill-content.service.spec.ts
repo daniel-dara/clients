@@ -1223,7 +1223,7 @@ describe("InsertAutofillContentService", () => {
 
     it("fills the fields with input and change events, without click or focus interactions", async () => {
       const usernameElement = document.getElementById("username") as HTMLInputElement;
-      usernameElement.focus();
+      (document.getElementById("current-password") as HTMLInputElement).focus();
       const dispatchedEvents: string[] = [];
       ["click", "focus", "blur", EVENTS.KEYDOWN, EVENTS.INPUT, EVENTS.CHANGE].forEach((eventName) =>
         usernameElement.addEventListener(eventName, () => dispatchedEvents.push(eventName)),
@@ -1235,6 +1235,61 @@ describe("InsertAutofillContentService", () => {
       expect(usernameElement.value).toBe("user@example.com");
       expect(dispatchedEvents).toEqual([EVENTS.INPUT, EVENTS.CHANGE]);
       expect(insertAutofillContentService["runFillScriptAction"]).not.toHaveBeenCalled();
+    });
+
+    it("moves focus to the field focused last by the fill script with a Tab key press", async () => {
+      const usernameElement = document.getElementById("username") as HTMLInputElement;
+      const passwordElement = document.getElementById("current-password") as HTMLInputElement;
+      usernameElement.focus();
+      const keyboardEvents: KeyboardEvent[] = [];
+      usernameElement.addEventListener(EVENTS.KEYDOWN, (event: KeyboardEvent) => {
+        keyboardEvents.push(event);
+        if (event.key === "Tab") {
+          passwordElement.focus();
+        }
+      });
+
+      await insertAutofillContentService.fillForm(fillScript);
+
+      expect(document.activeElement).toBe(passwordElement);
+      expect(keyboardEvents).toHaveLength(1);
+      expect(keyboardEvents[0].key).toBe("Tab");
+      expect(keyboardEvents[0].shiftKey).toBe(false);
+    });
+
+    it("returns focus with a Shift+Tab key press when Tab does not reach the field", async () => {
+      const usernameElement = document.getElementById("username") as HTMLInputElement;
+      usernameElement.focus();
+      const otherElement = document.createElement("button");
+      flutterView.appendChild(otherElement);
+      usernameElement.addEventListener(EVENTS.KEYDOWN, (event: KeyboardEvent) => {
+        if (event.key === "Tab") {
+          otherElement.focus();
+        }
+      });
+      const otherElementKeys: string[] = [];
+      otherElement.addEventListener(EVENTS.KEYDOWN, (event: KeyboardEvent) => {
+        otherElementKeys.push(event.key);
+        if (event.key === "Tab" && event.shiftKey) {
+          usernameElement.focus();
+        }
+      });
+
+      await insertAutofillContentService.fillForm(fillScript);
+
+      expect(otherElementKeys).toEqual(["Shift", "Tab"]);
+      expect(document.activeElement).toBe(usernameElement);
+    });
+
+    it("does not simulate a Tab key press when the field focused last already has focus", async () => {
+      const passwordElement = document.getElementById("current-password") as HTMLInputElement;
+      passwordElement.focus();
+      jest.spyOn(insertAutofillContentService as any, "simulateTabKeyPress");
+
+      await insertAutofillContentService.fillForm(fillScript);
+
+      expect(insertAutofillContentService["simulateTabKeyPress"]).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(passwordElement);
     });
 
     it("does not simulate a click when a Flutter text editing field already has focus", async () => {
