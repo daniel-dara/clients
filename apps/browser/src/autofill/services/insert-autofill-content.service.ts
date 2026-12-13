@@ -9,12 +9,17 @@ import { FormFieldElement } from "../types";
 import {
   currentlyInSandboxedIframe,
   elementIsFillableFormField,
+  elementIsFlutterTextEditingField,
   elementIsInputElement,
   isReadonlyOrDisabledFormFieldElement,
 } from "../utils";
 
+import { AutofillOverlayContentService } from "./abstractions/autofill-overlay-content.service";
 import { DomElementVisibilityService } from "./abstractions/dom-element-visibility.service";
-import { InsertAutofillContentService as InsertAutofillContentServiceInterface } from "./abstractions/insert-autofill-content.service";
+import {
+  FlutterTextEditingField,
+  InsertAutofillContentService as InsertAutofillContentServiceInterface,
+} from "./abstractions/insert-autofill-content.service";
 import { CollectAutofillContentService } from "./collect-autofill-content.service";
 
 class InsertAutofillContentService implements InsertAutofillContentServiceInterface {
@@ -24,6 +29,9 @@ class InsertAutofillContentService implements InsertAutofillContentServiceInterf
     focus_by_opid: ({ opid }) => this.handleFocusOnFieldByOpidAction(opid),
   };
   private showAnimations: boolean = true;
+  private readonly flutterViewSelector = "flutter-view, flt-glass-pane";
+  private readonly flutterFocusTimeoutMs = 500;
+  private readonly flutterFocusPollIntervalMs = 10;
 
   /**
    * InsertAutofillContentService constructor. Instantiates the
@@ -32,6 +40,7 @@ class InsertAutofillContentService implements InsertAutofillContentServiceInterf
   constructor(
     private domElementVisibilityService: DomElementVisibilityService,
     private collectAutofillContentService: CollectAutofillContentService,
+    private autofillOverlayContentService?: AutofillOverlayContentService,
   ) {}
 
   /**
@@ -53,9 +62,176 @@ class InsertAutofillContentService implements InsertAutofillContentServiceInterf
       return;
     }
 
+    const flutterTextEditingFields = this.getFlutterTextEditingFields(fillScript);
     for (let index = 0; index < fillScript.script.length; index++) {
-      await this.runFillScriptAction(fillScript.script[index]);
+      const fillScriptAction = fillScript.script[index];
+      if (!flutterTextEditingFields.has(fillScriptAction[1])) {
+        await this.runFillScriptAction(fillScriptAction);
+      }
     }
+
+    if (flutterTextEditingFields.size) {
+      await this.fillFlutterTextEditingFields(fillScript, flutterTextEditingFields);
+    }
+  }
+
+  /**
+   * Gets the Flutter web text editing fields targeted by the fill script, keyed by opid.
+   * @param {AutofillScript} fillScript
+   * @returns {Map<string, FlutterTextEditingField>}
+   * @private
+   */
+  private getFlutterTextEditingFields(
+    fillScript: AutofillScript,
+  ): Map<string, FlutterTextEditingField> {
+    const flutterTextEditingFields = new Map<string, FlutterTextEditingField>();
+    for (let index = 0; index < fillScript.script.length; index++) {
+      const opid = fillScript.script[index][1];
+      if (!opid || flutterTextEditingFields.has(opid)) {
+        continue;
+      }
+
+      const element = this.collectAutofillContentService.getAutofillFieldElementByOpid(opid);
+      if (elementIsFlutterTextEditingField(element)) {
+        flutterTextEditingFields.set(opid, {
+          element,
+          host: element.closest("flt-text-editing-host"),
+          id: element.id,
+          name: element.name,
+        });
+      }
+    }
+
+    return flutterTextEditingFields;
+  }
+
+  /**
+   * Fills Flutter web text editing fields. Flutter only accepts input while one of its
+   * text fields has focus, and discards its inputs when the field loses focus. Focus
+   * is restored to the most recently focused field before the values are inserted.
+   * The fields are filled without the simulated click and focus interactions used for
+   * other fields, as moving focus between Flutter's inputs closes its text editing
+   * connection.
+   * @param {AutofillScript} fillScript
+   * @param {Map<string, FlutterTextEditingField>} flutterTextEditingFields
+   * @private
+   */
+  private async fillFlutterTextEditingFields(
+    fillScript: AutofillScript,
+    flutterTextEditingFields: Map<string, FlutterTextEditingField>,
+  ) {
+    await this.restoreFlutterTextEditingFocus();
+
+    for (let index = 0; index < fillScript.script.length; index++) {
+      const [action, opid, value] = fillScript.script[index];
+      const flutterTextEditingField = flutterTextEditingFields.get(opid);
+      if (action !== FillScriptActionTypes.fill_by_opid || !flutterTextEditingField || !value) {
+        continue;
+      }
+
+      this.insertValueIntoFlutterTextEditingField(
+        this.findCurrentFlutterTextEditingField(flutterTextEditingField),
+        value,
+      );
+    }
+  }
+
+  /**
+   * Restores focus to the most recently focused Flutter web text field by simulating a
+   * click at the position where the field was last seen. Flutter draws its fields on a
+   * canvas, so focusing the hidden input element does not reopen the field.
+   * @private
+   */
+  private async restoreFlutterTextEditingFocus() {
+    if (elementIsFlutterTextEditingField(document.activeElement)) {
+      return;
+    }
+
+    const focusedFieldRects = this.autofillOverlayContentService?.getFocusedFieldRects();
+    const { top, left, width, height } = focusedFieldRects ?? {};
+    if (top == null || left == null || width == null || height == null) {
+      return;
+    }
+
+    const clientX = left + width / 2;
+    const clientY = top + height / 2;
+    const flutterViewElement = document
+      .elementsFromPoint(clientX, clientY)
+      .find((element) => element.closest(this.flutterViewSelector));
+    if (!flutterViewElement) {
+      return;
+    }
+
+    this.simulatePointerClickAtPosition(flutterViewElement, clientX, clientY);
+    await this.waitForFlutterTextEditingFocus();
+  }
+
+  /**
+   * Waits for a Flutter web text editing field to receive focus.
+   * @private
+   */
+  private async waitForFlutterTextEditingFocus() {
+    for (
+      let elapsedMs = 0;
+      elapsedMs < this.flutterFocusTimeoutMs &&
+      !elementIsFlutterTextEditingField(document.activeElement);
+      elapsedMs += this.flutterFocusPollIntervalMs
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, this.flutterFocusPollIntervalMs));
+    }
+  }
+
+  /**
+   * Finds the input that currently represents a Flutter web text editing field. Flutter
+   * replaces its inputs when a field receives focus, so a disconnected element is looked
+   * up again by its id or name.
+   * @param {FlutterTextEditingField} flutterTextEditingField
+   * @returns {HTMLInputElement | HTMLTextAreaElement | null}
+   * @private
+   */
+  private findCurrentFlutterTextEditingField({
+    element,
+    host,
+    id,
+    name,
+  }: FlutterTextEditingField): HTMLInputElement | HTMLTextAreaElement | null {
+    if (element.isConnected) {
+      return element;
+    }
+
+    let selector: string;
+    if (id) {
+      selector = `#${CSS.escape(id)}`;
+    } else if (name) {
+      selector = `[name="${CSS.escape(name)}"]`;
+    } else {
+      return null;
+    }
+
+    const currentElement = host?.isConnected
+      ? host.querySelector(selector)
+      : document.querySelector(`flt-text-editing-host ${selector}`);
+
+    return elementIsFlutterTextEditingField(currentElement) ? currentElement : null;
+  }
+
+  /**
+   * Inserts a value into a Flutter web text editing field and triggers the input
+   * events that Flutter listens for.
+   * @param {HTMLInputElement | HTMLTextAreaElement | null} element
+   * @param {string} value
+   * @private
+   */
+  private insertValueIntoFlutterTextEditingField(
+    element: HTMLInputElement | HTMLTextAreaElement | null,
+    value: string,
+  ) {
+    if (!element || element.value === value || isReadonlyOrDisabledFormFieldElement(element)) {
+      return;
+    }
+
+    element.value = value;
+    this.simulateInputElementChangedEvent(element);
   }
 
   /**
@@ -352,6 +528,32 @@ class InsertAutofillContentService implements InsertAutofillContentServiceInterf
   ): void {
     this.triggerClickOnElement(element);
     this.triggerFocusOnElement(element, shouldResetValue);
+  }
+
+  /**
+   * Simulates the pointer and mouse events of a user clicking at a position on the page.
+   * @param {Element} element - The element to dispatch the events on.
+   * @param {number} clientX
+   * @param {number} clientY
+   * @private
+   */
+  private simulatePointerClickAtPosition(element: Element, clientX: number, clientY: number): void {
+    const eventInit: PointerEventInit = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      clientX,
+      clientY,
+      button: 0,
+      pointerId: 1,
+      pointerType: "mouse",
+      isPrimary: true,
+    };
+    element.dispatchEvent(new PointerEvent("pointerdown", { ...eventInit, buttons: 1 }));
+    element.dispatchEvent(new MouseEvent("mousedown", { ...eventInit, buttons: 1 }));
+    element.dispatchEvent(new PointerEvent("pointerup", { ...eventInit, buttons: 0 }));
+    element.dispatchEvent(new MouseEvent("mouseup", { ...eventInit, buttons: 0 }));
+    element.dispatchEvent(new MouseEvent("click", { ...eventInit, buttons: 0 }));
   }
 
   /**

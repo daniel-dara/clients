@@ -290,6 +290,14 @@ export class AutofillOverlayContentService implements AutofillOverlayContentServ
     }
   }
 
+  /**
+   * Returns the bounding rects of the most recently focused field, as captured when
+   * the field received focus.
+   */
+  getFocusedFieldRects(): FocusedFieldData["focusedFieldRects"] | undefined {
+    return this.focusedFieldData?.focusedFieldRects;
+  }
+
   refreshMenuLayerPosition = () => this.inlineMenuContentService?.refreshTopLayerPosition();
 
   isElementInlineMenu = (element: Element): boolean =>

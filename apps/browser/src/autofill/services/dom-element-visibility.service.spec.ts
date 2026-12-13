@@ -38,6 +38,22 @@ describe("DomElementVisibilityService", () => {
   });
 
   describe("isElementViewable", () => {
+    it("returns true for a Flutter web text editing field without checking its bounds", async () => {
+      document.body.innerHTML = `
+        <flt-text-editing-host>
+          <form><input type="password" id="current-password" style="width: 0; height: 0;" /></form>
+        </flt-text-editing-host>
+      `;
+      const passwordElement = document.getElementById("current-password") as FormFieldElement;
+      jest.spyOn(passwordElement, "getBoundingClientRect");
+
+      const isElementViewable =
+        await domElementVisibilityService.isElementViewable(passwordElement);
+
+      expect(isElementViewable).toEqual(true);
+      expect(passwordElement.getBoundingClientRect).not.toHaveBeenCalled();
+    });
+
     it("returns false if the element is outside viewport bounds", async () => {
       const usernameElement = document.querySelector("input[name='username']") as FormFieldElement;
       jest.spyOn(usernameElement, "getBoundingClientRect");

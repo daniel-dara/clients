@@ -1,5 +1,8 @@
 import { ModifyLoginCipherFormData } from "../../background/abstractions/overlay-notifications.background";
-import { SubFrameOffsetData } from "../../background/abstractions/overlay.background";
+import {
+  FocusedFieldData,
+  SubFrameOffsetData,
+} from "../../background/abstractions/overlay.background";
 import { AutofillExtensionMessageParam } from "../../content/abstractions/autofill-init";
 import { AutofillMonitor } from "../../content/abstractions/autofill-monitor";
 import AutofillField from "../../models/autofill-field";
@@ -55,6 +58,7 @@ export interface AutofillOverlayContentService extends AutofillMonitor {
     pageDetails: AutofillPageDetails,
   ): Promise<void>;
   blurMostRecentlyFocusedField(isClosingInlineMenu?: boolean): void;
+  getFocusedFieldRects(): FocusedFieldData["focusedFieldRects"] | undefined;
   isElementInlineMenu(element: Element): boolean;
   getUnownedTopLayerItems(includeCandidates?: boolean): Element[] | undefined;
   refreshMenuLayerPosition(): void;

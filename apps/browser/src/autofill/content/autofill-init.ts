@@ -82,6 +82,7 @@ class AutofillInit implements AutofillInitInterface {
     this.insertAutofillContentService = new InsertAutofillContentService(
       domElementVisibilityService,
       this.collectAutofillContentService,
+      this.autofillOverlayContentService,
     );
   }
 

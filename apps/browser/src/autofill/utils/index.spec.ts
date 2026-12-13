@@ -6,6 +6,7 @@ import { logoIcon, logoLockedIcon } from "./svg-icons";
 import {
   buildSvgDomElement,
   debounce,
+  elementIsFlutterTextEditingField,
   generateRandomCustomElementName,
   isIdentifiedTab,
   isReadonlyOrDisabledFormFieldElement,
@@ -245,6 +246,40 @@ describe("debounce", () => {
     jest.advanceTimersByTime(100);
 
     expect(debouncedFunction).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("elementIsFlutterTextEditingField", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("returns true for input and textarea elements within a Flutter text editing host", () => {
+    document.body.innerHTML = `
+      <flt-text-editing-host>
+        <form><input id="username" /><textarea id="notes"></textarea></form>
+      </flt-text-editing-host>
+    `;
+
+    expect(elementIsFlutterTextEditingField(document.getElementById("username"))).toBe(true);
+    expect(elementIsFlutterTextEditingField(document.getElementById("notes"))).toBe(true);
+  });
+
+  it("returns false for elements outside of a Flutter text editing host", () => {
+    document.body.innerHTML = `<form><input id="username" /></form>`;
+
+    expect(elementIsFlutterTextEditingField(document.getElementById("username"))).toBe(false);
+  });
+
+  it("returns false for elements that are not text editing fields", () => {
+    document.body.innerHTML = `<flt-text-editing-host><form></form></flt-text-editing-host>`;
+
+    expect(elementIsFlutterTextEditingField(document.querySelector("form"))).toBe(false);
+  });
+
+  it("returns false for null or undefined values", () => {
+    expect(elementIsFlutterTextEditingField(null)).toBe(false);
+    expect(elementIsFlutterTextEditingField(undefined)).toBe(false);
   });
 });
 

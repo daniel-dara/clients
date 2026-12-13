@@ -1,5 +1,6 @@
 import { AutofillInlineMenuContentService } from "../overlay/inline-menu/abstractions/autofill-inline-menu-content.service";
 import { FillableFormFieldElement, FormFieldElement } from "../types";
+import { elementIsFlutterTextEditingField } from "../utils";
 
 import { DomElementVisibilityService as DomElementVisibilityServiceInterface } from "./abstractions/dom-element-visibility.service";
 
@@ -11,9 +12,17 @@ class DomElementVisibilityService implements DomElementVisibilityServiceInterfac
   /**
    * Checks if an element is viewable. This is done by checking if the element is within the
    * viewport bounds, not hidden by CSS, and not hidden behind another element.
+   *
+   * Flutter web text editing fields are treated as viewable. Flutter draws the visible
+   * field on a canvas and intentionally renders these inputs at zero size or off-screen
+   * when they do not have focus.
    * @param element
    */
   async isElementViewable(element: HTMLElement): Promise<boolean> {
+    if (elementIsFlutterTextEditingField(element)) {
+      return true;
+    }
+
     const elementBoundingClientRect = element.getBoundingClientRect();
     if (
       this.isElementOutsideViewportBounds(element, elementBoundingClientRect) ||

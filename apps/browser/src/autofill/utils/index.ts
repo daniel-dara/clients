@@ -268,6 +268,26 @@ export function elementIsTextAreaElement(element: Element): element is HTMLTextA
 }
 
 /**
+ * Identifies whether an element is a text editing field created by a Flutter web app.
+ *
+ * Flutter web renders its UI to a canvas. While a text field has focus, Flutter places
+ * a transparent input inside its `flt-text-editing-host` element to receive keyboard
+ * input. When the field is part of an autofill group, the inputs for the group's other
+ * fields are rendered at zero size so the browser can autofill them.
+ *
+ * @param element - The element to check.
+ */
+export function elementIsFlutterTextEditingField(
+  element: Element | null | undefined,
+): element is HTMLInputElement | HTMLTextAreaElement {
+  return (
+    !!element &&
+    (elementIsInputElement(element) || elementIsTextAreaElement(element)) &&
+    !!element.closest("flt-text-editing-host")
+  );
+}
+
+/**
  * Identifies whether an element is a form element.
  *
  * @param element - The element to check.

@@ -6,6 +6,7 @@ import AutofillScript, { FillScript, FillScriptActionTypes } from "../models/aut
 import { mockQuerySelectorAllDefinedCall } from "../spec/testing-utils";
 import { FillableFormFieldElement, FormElementWithAttribute, FormFieldElement } from "../types";
 
+import { AutofillOverlayContentService as AutofillOverlayContentServiceInterface } from "./abstractions/autofill-overlay-content.service";
 import { InlineMenuFieldQualificationService } from "./abstractions/inline-menu-field-qualifications.service";
 import { AutofillOverlayContentService } from "./autofill-overlay-content.service";
 import { CollectAutofillContentService } from "./collect-autofill-content.service";
@@ -1086,6 +1087,199 @@ describe("InsertAutofillContentService", () => {
           new Event(eventName, { bubbles: true }),
         );
       });
+    });
+  });
+
+  describe("filling Flutter web text editing fields", () => {
+    const flutterLoginForm = `
+      <flutter-view>
+        <flt-text-editing-host>
+          <form>
+            <input type="text" id="username" name="username" />
+            <input type="password" id="current-password" name="current-password" />
+          </form>
+        </flt-text-editing-host>
+      </flutter-view>
+      <form><input type="text" id="other-field" /></form>
+    `;
+    const focusedFieldRects = { top: 100, left: 20, width: 200, height: 40 };
+    let flutterOverlayContentService: ReturnType<
+      typeof mock<AutofillOverlayContentServiceInterface>
+    >;
+    let flutterView: HTMLElement;
+    let elementsFromPointSpy: jest.Mock;
+
+    function getFieldElement(opid: string): FormFieldElement | null {
+      return document.getElementById(opid) as FormFieldElement | null;
+    }
+
+    function replaceFlutterInputsAndFocusUsername() {
+      document.querySelector("flt-text-editing-host").innerHTML = `
+        <form>
+          <input type="text" id="username" name="username" />
+          <input type="password" id="current-password" name="current-password" />
+        </form>
+      `;
+      (document.getElementById("username") as HTMLInputElement).focus();
+    }
+
+    // jsdom does not implement PointerEvent.
+    class MockPointerEvent extends MouseEvent {
+      readonly pointerId: number;
+      readonly pointerType: string;
+      readonly isPrimary: boolean;
+
+      constructor(type: string, eventInit: PointerEventInit = {}) {
+        super(type, eventInit);
+        this.pointerId = eventInit.pointerId ?? 0;
+        this.pointerType = eventInit.pointerType ?? "";
+        this.isPrimary = eventInit.isPrimary ?? false;
+      }
+    }
+    const pointerEventDefined = "PointerEvent" in globalThis;
+
+    beforeAll(() => {
+      if (!pointerEventDefined) {
+        Object.defineProperty(globalThis, "PointerEvent", {
+          value: MockPointerEvent,
+          configurable: true,
+          writable: true,
+        });
+      }
+    });
+
+    afterAll(() => {
+      if (!pointerEventDefined) {
+        delete (globalThis as Partial<typeof globalThis>).PointerEvent;
+      }
+    });
+
+    beforeEach(() => {
+      jest.useRealTimers();
+      document.body.innerHTML = flutterLoginForm;
+      flutterView = document.querySelector("flutter-view");
+      elementsFromPointSpy = jest.fn(() => [flutterView, document.body]);
+      document.elementsFromPoint = elementsFromPointSpy;
+      flutterOverlayContentService = mock<AutofillOverlayContentServiceInterface>();
+      flutterOverlayContentService.getFocusedFieldRects.mockReturnValue(focusedFieldRects);
+      insertAutofillContentService = new InsertAutofillContentService(
+        domElementVisibilityService,
+        collectAutofillContentService,
+        flutterOverlayContentService,
+      );
+      jest
+        .spyOn(collectAutofillContentService, "getAutofillFieldElementByOpid")
+        .mockImplementation(getFieldElement);
+      jest
+        .spyOn(insertAutofillContentService as any, "userCancelledInsecureUrlAutofill")
+        .mockReturnValue(false);
+      jest
+        .spyOn(insertAutofillContentService as any, "userCancelledUntrustedIframeAutofill")
+        .mockReturnValue(false);
+      fillScript.script = [
+        [FillScriptActionTypes.click_on_opid, "username"],
+        [FillScriptActionTypes.focus_by_opid, "username"],
+        [FillScriptActionTypes.fill_by_opid, "username", "user@example.com"],
+        [FillScriptActionTypes.click_on_opid, "current-password"],
+        [FillScriptActionTypes.focus_by_opid, "current-password"],
+        [FillScriptActionTypes.fill_by_opid, "current-password", "password"],
+        [FillScriptActionTypes.focus_by_opid, "current-password"],
+      ];
+    });
+
+    afterEach(() => {
+      delete (document as Partial<Document>).elementsFromPoint;
+    });
+
+    it("restores focus by simulating a click at the center of the most recently focused field", async () => {
+      const pointerEvents: PointerEvent[] = [];
+      flutterView.addEventListener("pointerdown", (event: PointerEvent) =>
+        pointerEvents.push(event),
+      );
+      flutterView.addEventListener("click", replaceFlutterInputsAndFocusUsername);
+
+      await insertAutofillContentService.fillForm(fillScript);
+
+      expect(elementsFromPointSpy).toHaveBeenCalledWith(120, 120);
+      expect(pointerEvents).toHaveLength(1);
+      expect(pointerEvents[0].clientX).toBe(120);
+      expect(pointerEvents[0].clientY).toBe(120);
+    });
+
+    it("fills the inputs that Flutter creates after focus is restored", async () => {
+      const originalUsernameElement = document.getElementById("username") as HTMLInputElement;
+      flutterView.addEventListener("click", replaceFlutterInputsAndFocusUsername);
+
+      await insertAutofillContentService.fillForm(fillScript);
+
+      expect(originalUsernameElement.isConnected).toBe(false);
+      expect((document.getElementById("username") as HTMLInputElement).value).toBe(
+        "user@example.com",
+      );
+      expect((document.getElementById("current-password") as HTMLInputElement).value).toBe(
+        "password",
+      );
+    });
+
+    it("fills the fields with input and change events, without click or focus interactions", async () => {
+      const usernameElement = document.getElementById("username") as HTMLInputElement;
+      usernameElement.focus();
+      const dispatchedEvents: string[] = [];
+      ["click", "focus", "blur", EVENTS.KEYDOWN, EVENTS.INPUT, EVENTS.CHANGE].forEach((eventName) =>
+        usernameElement.addEventListener(eventName, () => dispatchedEvents.push(eventName)),
+      );
+      jest.spyOn(insertAutofillContentService as any, "runFillScriptAction");
+
+      await insertAutofillContentService.fillForm(fillScript);
+
+      expect(usernameElement.value).toBe("user@example.com");
+      expect(dispatchedEvents).toEqual([EVENTS.INPUT, EVENTS.CHANGE]);
+      expect(insertAutofillContentService["runFillScriptAction"]).not.toHaveBeenCalled();
+    });
+
+    it("does not simulate a click when a Flutter text editing field already has focus", async () => {
+      (document.getElementById("username") as HTMLInputElement).focus();
+      jest.spyOn(insertAutofillContentService as any, "simulatePointerClickAtPosition");
+
+      await insertAutofillContentService.fillForm(fillScript);
+
+      expect(elementsFromPointSpy).not.toHaveBeenCalled();
+      expect(insertAutofillContentService["simulatePointerClickAtPosition"]).not.toHaveBeenCalled();
+    });
+
+    it("does not simulate a click when the field position is not over a Flutter view", async () => {
+      elementsFromPointSpy.mockReturnValue([document.body]);
+      jest.spyOn(insertAutofillContentService as any, "simulatePointerClickAtPosition");
+
+      await insertAutofillContentService.fillForm(fillScript);
+
+      expect(insertAutofillContentService["simulatePointerClickAtPosition"]).not.toHaveBeenCalled();
+    });
+
+    it("does not simulate a click when the most recently focused field position is unknown", async () => {
+      flutterOverlayContentService.getFocusedFieldRects.mockReturnValue(undefined);
+      jest.spyOn(insertAutofillContentService as any, "simulatePointerClickAtPosition");
+
+      await insertAutofillContentService.fillForm(fillScript);
+
+      expect(elementsFromPointSpy).not.toHaveBeenCalled();
+      expect(insertAutofillContentService["simulatePointerClickAtPosition"]).not.toHaveBeenCalled();
+    });
+
+    it("runs the fill script actions for fields that are not Flutter text editing fields", async () => {
+      flutterView.addEventListener("click", replaceFlutterInputsAndFocusUsername);
+      fillScript.script.push([FillScriptActionTypes.fill_by_opid, "other-field", "other"]);
+      jest.spyOn(insertAutofillContentService as any, "runFillScriptAction");
+
+      await insertAutofillContentService.fillForm(fillScript);
+
+      expect(insertAutofillContentService["runFillScriptAction"]).toHaveBeenCalledTimes(1);
+      expect(insertAutofillContentService["runFillScriptAction"]).toHaveBeenCalledWith([
+        FillScriptActionTypes.fill_by_opid,
+        "other-field",
+        "other",
+      ]);
+      expect((document.getElementById("other-field") as HTMLInputElement).value).toBe("other");
     });
   });
 });
